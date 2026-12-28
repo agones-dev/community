@@ -59,11 +59,6 @@ jobs:
               !f.startsWith('proposals/template/') &&
               !afpFolder.test(f));
 
-            if (newAFPs.length === 0 && misplaced.length === 0) {
-              core.info('Not a new AFP: nothing to do.');
-              return;
-            }
-
             const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
             const labels = pr.labels.map(l => l.name);
             const addLabel = async (name) => {
@@ -74,18 +69,27 @@ jobs:
 
             // status/implemented and status/replaced are set elsewhere: leave them alone.
             const setElsewhere = ['status/implemented', 'status/replaced'];
-            if (newAFPs.length > 0 && !labels.some(l => setElsewhere.includes(l))) {
-              let status = 'status/provisional';
-              if (pr.state === 'closed') {
-                status = pr.merged ? 'status/implementable' : 'status/rejected';
+            if (!labels.some(l => setElsewhere.includes(l))) {
+              // No status if there's no new AFP, for example if a later push removed it.
+              let status = null;
+              if (newAFPs.length > 0) {
+                status = 'status/provisional';
+                if (pr.state === 'closed') {
+                  status = pr.merged ? 'status/implementable' : 'status/rejected';
+                }
               }
               // Add before removing, so a failed call never leaves an AFP without a status.
-              await addLabel(status);
+              if (status) await addLabel(status);
               for (const old of ['status/provisional', 'status/implementable', 'status/rejected']) {
                 if (old !== status && labels.includes(old)) {
                   await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name: old });
                 }
               }
+            }
+
+            if (newAFPs.length === 0 && misplaced.length === 0) {
+              core.info('Not a new AFP: nothing to do.');
+              return;
             }
 
             const problems = misplaced.map(f =>

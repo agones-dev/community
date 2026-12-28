@@ -45,9 +45,10 @@ jobs:
             const afpPath = /^proposals\/([a-z0-9._-]+)\/(\d+)-[^/]+\/README\.md$/;
             const notCompletedMarker = '<!-- afp-implemented: not-completed -->';
 
+            // Replaced AFPs are finished with, even if an older status label is still there.
             const afpPRs = async (label) => (await github.paginate(github.rest.issues.listForRepo, {
               owner, repo, labels: label, state: 'all', per_page: 100,
-            })).filter(i => i.pull_request);
+            })).filter(i => i.pull_request && !i.labels.some(l => l.name === 'status/replaced'));
 
             const originatingIssue = async (pr) => {
               const files = await github.paginate(github.rest.pulls.listFiles, {
