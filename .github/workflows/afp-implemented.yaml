@@ -16,7 +16,8 @@
 # (proposals/<repository>/<issue>-*/ is agones-dev/<repository>#<issue>):
 # - status/implementable -> status/implemented when the issue is closed as completed
 # - status/implemented -> status/implementable if the issue is reopened
-# - comments once, for a maintainer to decide, if the issue is closed as not planned
+# - comments once, for a maintainer to decide, if the issue is closed as not
+#   planned or as a duplicate
 #
 # The originating issues are in other repositories, whose events this
 # repository can't see, so this runs on a schedule rather than on events.
@@ -42,7 +43,7 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const afpPath = /^proposals\/([a-z0-9._-]+)\/(\d+)-[^/]+\/README\.md$/;
-            const notPlannedMarker = '<!-- afp-implemented: not-planned -->';
+            const notCompletedMarker = '<!-- afp-implemented: not-completed -->';
 
             const afpPRs = async (label) => (await github.paginate(github.rest.issues.listForRepo, {
               owner, repo, labels: label, state: 'all', per_page: 100,
@@ -74,10 +75,23 @@ jobs:
             };
 
             const relabel = async (pr, from, to, message) => {
-              await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name: from });
+              // Add before removing, so a failed call is retried on the next run.
               await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [to] });
+              await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name: from });
               await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: message });
               core.info(`#${pr.number}: ${from} -> ${to}`);
+            };
+
+            // For issues closed as not planned or as a duplicate. Comments once per AFP.
+            const askMaintainer = async (pr, issue) => {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: pr.number, per_page: 100,
+              });
+              if (comments.some(c => c.body.includes(notCompletedMarker))) return;
+              await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body:
+                `${notCompletedMarker}\nThe originating issue ${issue.html_url} was closed, but not ` +
+                'as completed. A maintainer should decide what status this AFP should have.' });
+              core.info(`#${pr.number}: issue closed but not completed, commented.`);
             };
 
             for (const pr of await afpPRs('status/implementable')) {
@@ -88,24 +102,20 @@ jobs:
                 await relabel(pr, 'status/implementable', 'status/implemented',
                   `The originating issue ${issue.html_url} was closed as completed, ` +
                   'so this AFP is now `status/implemented`.');
-              } else if (issue.state_reason === 'not_planned') {
-                const comments = await github.paginate(github.rest.issues.listComments, {
-                  owner, repo, issue_number: pr.number, per_page: 100,
-                });
-                if (!comments.some(c => c.body.includes(notPlannedMarker))) {
-                  await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body:
-                    `${notPlannedMarker}\nThe originating issue ${issue.html_url} was closed as not ` +
-                    'planned. A maintainer should decide what status this AFP should have.' });
-                  core.info(`#${pr.number}: issue closed as not planned, commented.`);
-                }
+              } else {
+                await askMaintainer(pr, issue);
               }
             }
 
             for (const pr of await afpPRs('status/implemented')) {
               const issue = await originatingIssue(pr);
-              if (issue && issue.state === 'open') {
+              if (!issue) continue;
+
+              if (issue.state === 'open') {
                 await relabel(pr, 'status/implemented', 'status/implementable',
                   `The originating issue ${issue.html_url} was reopened, ` +
                   'so this AFP is back to `status/implementable`.');
+              } else if (issue.state_reason !== 'completed') {
+                await askMaintainer(pr, issue);
               }
             }

@@ -46,7 +46,7 @@ Most features don't need an AFP. A feature request issue in the relevant reposit
 4. **Open a pull request** titled `AFP <repository>#<issue number>: Your short, descriptive title`,
    for example `AFP agones#4637: Community repository`.
    Sign off your commits for the [Developer Certificate of Origin](https://developercertificate.org/)
-   (`git commit -s`).
+   (`git commit -s`). Add only one AFP in each pull request, because its status is tracked there.
 5. **Link the AFP pull request from the originating issue**, in its "Link to the Agones Feature
    Proposal" field.
 
@@ -134,8 +134,9 @@ Automatic labels only apply to pull requests that add a new AFP. Maintainers can
 hand.
 
 The `implemented` check runs daily, because originating issues are in other repositories. It also
-moves an AFP back to `implementable` if its issue is reopened. If an issue is closed as not planned,
-it comments on the AFP's pull request so a maintainer can decide what status the AFP should have.
+moves an AFP back to `implementable` if its issue is reopened. If an issue is closed as not planned
+or as a duplicate, it comments on the AFP's pull request so a maintainer can decide what status the
+AFP should have.
 
 ### Repository labels
 

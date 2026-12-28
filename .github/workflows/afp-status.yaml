@@ -17,7 +17,11 @@
 # - labels it repo/<repository>
 # - labels it status/provisional while open, then status/implementable when
 #   merged, or status/rejected when closed without merging
-# It also fails pull requests that add an AFP README.md in the wrong place.
+# It also fails pull requests that add an AFP README.md in the wrong place, or
+# that add more than one AFP: status is tracked per pull request.
+#
+# Labels are set from the pull request's current state, not from the event, so
+# a delayed or re-run job can't bring back an old status.
 #
 # Uses pull_request_target so it can label pull requests from forks. It never
 # checks out or runs code from the pull request: it only reads the list of
@@ -27,6 +31,9 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize, closed]
 permissions: {}
+# One run at a time for each pull request.
+concurrency:
+  group: afp-status-${{ github.event.pull_request.number }}
 jobs:
   status:
     runs-on: ubuntu-latest
@@ -37,48 +44,57 @@ jobs:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
         with:
           script: |
-            const pr = context.payload.pull_request;
             const { owner, repo } = context.repo;
+            const number = context.payload.pull_request.number;
             const afpPath = /^proposals\/([a-z0-9._-]+)\/(\d+)-[^/]+\/README\.md$/;
+            const afpFolder = /^proposals\/[a-z0-9._-]+\/\d+-[^/]+\//;
 
             const files = await github.paginate(github.rest.pulls.listFiles, {
-              owner, repo, pull_number: pr.number, per_page: 100,
+              owner, repo, pull_number: number, per_page: 100,
             });
             const added = files.filter(f => f.status === 'added').map(f => f.filename);
             const newAFPs = added.map(f => f.match(afpPath)).filter(m => m !== null);
             const misplaced = added.filter(f =>
-              /^proposals\/[^/]+(\/[^/]+)?\/README\.md$/.test(f) &&
+              /^proposals\/.+\/README\.md$/.test(f) &&
               !f.startsWith('proposals/template/') &&
-              !afpPath.test(f));
+              !afpFolder.test(f));
 
             if (newAFPs.length === 0 && misplaced.length === 0) {
               core.info('Not a new AFP: nothing to do.');
               return;
             }
 
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
             const labels = pr.labels.map(l => l.name);
-            const removeLabel = async (name) => {
-              if (labels.includes(name)) {
-                await github.rest.issues.removeLabel({ owner, repo, issue_number: pr.number, name });
-              }
-            };
             const addLabel = async (name) => {
               if (!labels.includes(name)) {
-                await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [name] });
+                await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] });
               }
             };
 
-            if (context.payload.action === 'closed') {
-              if (newAFPs.length > 0) {
-                await removeLabel('status/provisional');
-                await addLabel(pr.merged ? 'status/implementable' : 'status/rejected');
+            // status/implemented and status/replaced are set elsewhere: leave them alone.
+            const setElsewhere = ['status/implemented', 'status/replaced'];
+            if (newAFPs.length > 0 && !labels.some(l => setElsewhere.includes(l))) {
+              let status = 'status/provisional';
+              if (pr.state === 'closed') {
+                status = pr.merged ? 'status/implementable' : 'status/rejected';
               }
-              return;
+              // Add before removing, so a failed call never leaves an AFP without a status.
+              await addLabel(status);
+              for (const old of ['status/provisional', 'status/implementable', 'status/rejected']) {
+                if (old !== status && labels.includes(old)) {
+                  await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name: old });
+                }
+              }
             }
 
             const problems = misplaced.map(f =>
               `${f} is not in an AFP folder. ` +
               'AFPs go in proposals/<repository>/<issue number>-short-title/README.md.');
+            if (newAFPs.length > 1) {
+              problems.push(`This pull request adds ${newAFPs.length} AFPs. ` +
+                'Open a separate pull request for each one.');
+            }
 
             for (const [path, issueRepo, issueNumber] of newAFPs) {
               const ref = `${owner}/${issueRepo}#${issueNumber}`;
@@ -96,15 +112,6 @@ jobs:
                 if (err.status !== 404) throw err;
                 problems.push(`${path}: ${ref} does not exist. ` +
                   'Name the folder after the issue in the repository the feature is for.');
-              }
-            }
-
-            if (newAFPs.length > 0) {
-              if (context.payload.action === 'reopened') {
-                await removeLabel('status/rejected');
-                await addLabel('status/provisional');
-              } else if (!labels.some(l => l.startsWith('status/'))) {
-                await addLabel('status/provisional');
               }
             }
 
